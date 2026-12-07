@@ -1,0 +1,44 @@
+# SPDX-FileCopyrightText: 2026 Salatiel Mangabeira Barbosa (SM Acoustics)
+# SPDX-License-Identifier: MPL-2.0
+
+[package]
+name = "rtwin"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+license = "MPL-2.0"
+repository = "https://github.com/SM-Acoustics/rtwin"
+description = "Allocation-free, #![no_std], #![forbid(unsafe_code)] spectral and FIR window functions, metrological window metrics (CG, ENBW, COLA), and SIMD/fixed-point windowing built on rtcore-dsp."
+keywords = ["dsp", "window", "spectral", "fir", "no-std"]
+categories = ["algorithms", "embedded", "multimedia::audio", "no-std"]
+readme = "README.md"
+
+[lib]
+name = "rtwin"
+path = "src/lib.rs"
+
+[features]
+default = ["f32", "f64"]
+# IEEE 754 f32 window generation and application.
+f32 = ["rtcore-dsp/f32"]
+# IEEE 754 f64 window generation and metrological metrics.
+f64 = ["rtcore-dsp/f64"]
+# High-precision Double64 (~106-bit) synthesis for >140 dB flat-top, Kaiser, and Chebyshev windows.
+double64 = ["f64", "rtcore-dsp/double64"]
+# FPU-free Q1.31 fixed-point window quantization and application.
+q31 = ["rtcore-dsp/q31"]
+# FPU-free Q1.15 fixed-point window quantization and application.
+q15 = ["rtcore-dsp/q15"]
+# Enables fearless_simd vectorized window application via rtcore-dsp.
+simd = ["rtcore-dsp/simd"]
+# Enables runtime CPU feature detection (`Backend::auto()`) without pulling floats into q31/q15 builds.
+std = ["rtcore-dsp/std"]
+
+[dependencies]
+# Stage-0 local sibling path; switch to pinned git rev or registry version prior to public release.
+rtcore-dsp = { path = "../rtcore-dsp", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
