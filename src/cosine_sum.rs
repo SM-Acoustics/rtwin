@@ -7,6 +7,10 @@
 
 use crate::error::WinError;
 use crate::spec::{FlatTopVariant, WindowKind, WindowSymmetry};
+#[cfg(not(feature = "double64"))]
+use crate::trig::cos_f64;
+#[cfg(feature = "double64")]
+use rtcore_dsp::Double64;
 
 /// Exact cosine-sum coefficients `a_k` (with alternating `(-1)^k` sign convention).
 pub fn coefficients(kind: WindowKind) -> Result<&'static [f64], WinError> {
@@ -58,9 +62,57 @@ pub fn coefficients(kind: WindowKind) -> Result<&'static [f64], WinError> {
     }
 }
 
+/// Evaluates a single cosine-sum sample at index `idx` with denominator `denom` in `Double64`.
+#[cfg(feature = "double64")]
+#[inline]
+pub(crate) fn eval_cosine_sum_dd(coeffs: &[f64], idx: usize, denom: usize) -> Double64 {
+    let theta = (Double64::TAU * Double64::from_f64(idx as f64)) / Double64::from_f64(denom as f64);
+    let mut acc = Double64::ZERO;
+    for (k, &a_k) in coeffs.iter().enumerate() {
+        let sign = if (k & 1) == 0 { 1.0 } else { -1.0 };
+        let term = Double64::from_f64(sign * a_k);
+        if k == 0 {
+            acc += term;
+        } else {
+            let c = (theta * Double64::from_f64(k as f64)).cos();
+            acc += term * c;
+        }
+    }
+    if idx == 0 && acc.to_f64().abs() <= 4.0 * f64::EPSILON {
+        Double64::ZERO
+    } else {
+        acc
+    }
+}
+
+/// Evaluates a single cosine-sum sample at index `idx` with denominator `denom` in `f64`.
+#[inline]
+pub(crate) fn eval_cosine_sum_f64(coeffs: &[f64], idx: usize, denom: usize) -> f64 {
+    #[cfg(feature = "double64")]
+    {
+        eval_cosine_sum_dd(coeffs, idx, denom).to_f64()
+    }
+    #[cfg(not(feature = "double64"))]
+    {
+        let theta = core::f64::consts::TAU * (idx as f64) / (denom as f64);
+        let mut acc = 0.0_f64;
+        for (k, &a_k) in coeffs.iter().enumerate() {
+            let sign = if (k & 1) == 0 { 1.0 } else { -1.0 };
+            acc += sign * a_k * cos_f64(theta * (k as f64));
+        }
+        if idx == 0 && acc.abs() <= 4.0 * f64::EPSILON {
+            0.0
+        } else {
+            acc
+        }
+    }
+}
+
 /// Evaluates a generalized cosine-sum window into `out` in `f64` precision.
 ///
-/// Exact symmetry `out[n] == out[N - 1 - n]` is enforced when `symmetry == WindowSymmetry::Symmetric`.
+/// Uses [`Double64::sin_cos`] when `feature = "double64"` is enabled (essential for
+/// `HFT144D`/`HFT248D` and large `N`), and enforces exact symmetry `out[n] == out[N - 1 - n]`
+/// when `symmetry == WindowSymmetry::Symmetric`.
 pub fn generate_cosine_sum_f64(
     coeffs: &[f64],
     symmetry: WindowSymmetry,
@@ -77,19 +129,13 @@ pub fn generate_cosine_sum_f64(
         out[0] = 1.0;
         return Ok(());
     }
-    let denom = symmetry.denominator(n) as f64;
+    let denom = symmetry.denominator(n);
     let limit = match symmetry {
         WindowSymmetry::Symmetric => n.div_ceil(2),
         WindowSymmetry::Periodic => n,
     };
     for (idx, dst) in out.iter_mut().enumerate().take(limit) {
-        let theta = core::f64::consts::TAU * (idx as f64) / denom;
-        let mut acc = 0.0_f64;
-        for (k, &a_k) in coeffs.iter().enumerate() {
-            let sign = if (k & 1) == 0 { 1.0 } else { -1.0 };
-            acc += sign * a_k * libm_cos(theta * (k as f64));
-        }
-        *dst = acc;
+        *dst = eval_cosine_sum_f64(coeffs, idx, denom);
     }
     if symmetry == WindowSymmetry::Symmetric {
         for idx in 0..(n / 2) {
@@ -99,30 +145,36 @@ pub fn generate_cosine_sum_f64(
     Ok(())
 }
 
-/// Portable `#![no_std]` cosine via range reduction + Horner polynomial on `[0, pi/2]`.
-#[inline]
-fn libm_cos(x: f64) -> f64 {
-    use core::f64::consts::{FRAC_PI_2, PI, TAU};
-    let mut t = x % TAU;
-    if t < 0.0 {
-        t += TAU;
+/// Evaluates a generalized cosine-sum window into `out` in [`Double64`] precision (~106 bits).
+#[cfg(feature = "double64")]
+pub fn generate_cosine_sum_double64(
+    coeffs: &[f64],
+    symmetry: WindowSymmetry,
+    out: &mut [Double64],
+) -> Result<(), WinError> {
+    if out.is_empty() {
+        return Err(WinError::EmptyBuffer);
     }
-    if t > PI {
-        t = TAU - t;
+    if coeffs.is_empty() {
+        return Err(WinError::InvalidParameter);
     }
-    let negate = t > FRAC_PI_2;
-    if negate {
-        t = PI - t;
+    let n = out.len();
+    if n == 1 {
+        out[0] = Double64::ONE;
+        return Ok(());
     }
-    let t2 = t * t;
-    let c = 1.0
-        + t2 * (-0.5
-            + t2 * (1.0 / 24.0
-                + t2 * (-1.0 / 720.0
-                    + t2 * (1.0 / 40_320.0
-                        + t2 * (-1.0 / 3_628_800.0
-                            + t2 * (1.0 / 479_001_600.0
-                                + t2 * (-1.0 / 87_178_291_200.0
-                                    + t2 * (1.0 / 20_922_789_888_000.0))))))));
-    if negate { -c } else { c }
+    let denom = symmetry.denominator(n);
+    let limit = match symmetry {
+        WindowSymmetry::Symmetric => n.div_ceil(2),
+        WindowSymmetry::Periodic => n,
+    };
+    for (idx, dst) in out.iter_mut().enumerate().take(limit) {
+        *dst = eval_cosine_sum_dd(coeffs, idx, denom);
+    }
+    if symmetry == WindowSymmetry::Symmetric {
+        for idx in 0..(n / 2) {
+            out[n - 1 - idx] = out[idx];
+        }
+    }
+    Ok(())
 }

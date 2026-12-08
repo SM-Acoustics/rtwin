@@ -6,6 +6,7 @@
 
 use crate::error::WinError;
 use crate::spec::{ColaReport, WindowMetrics};
+use crate::trig::{cos_f64, sin_f64};
 use rtcore_dsp::vec::compensated::NeumaierSumF64;
 
 /// Computes coherent gain, ENBW, processing gain, and worst-case half-bin scalloping loss
@@ -98,36 +99,6 @@ pub fn check_cola(w: &[f64], hop: usize, tolerance: f64) -> Result<ColaReport, W
         satisfies_cola: max_rel_error <= tolerance,
         satisfies_nola: min_sum > 0.0,
     })
-}
-
-#[inline]
-fn sin_f64(x: f64) -> f64 {
-    cos_f64(x - core::f64::consts::FRAC_PI_2)
-}
-
-#[inline]
-fn cos_f64(x: f64) -> f64 {
-    use core::f64::consts::{FRAC_PI_2, PI, TAU};
-    let mut t = x % TAU;
-    if t < 0.0 {
-        t += TAU;
-    }
-    if t > PI {
-        t = TAU - t;
-    }
-    let neg = t > FRAC_PI_2;
-    if neg {
-        t = PI - t;
-    }
-    let t2 = t * t;
-    let c = 1.0
-        + t2 * (-0.5
-            + t2 * (1.0 / 24.0
-                + t2 * (-1.0 / 720.0
-                    + t2 * (1.0 / 40_320.0
-                        + t2 * (-1.0 / 3_628_800.0
-                            + t2 * (1.0 / 479_001_600.0 - t2 / 87_178_291_200.0))))));
-    if neg { -c } else { c }
 }
 
 #[inline]
