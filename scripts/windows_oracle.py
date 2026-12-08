@@ -256,7 +256,10 @@ DATA_PATH = "tests/data/windows_oracle.txt"
 
 
 def emit_data() -> str:
-    """One line per vector: kind|n|sym|coherent_gain|enbw|w0,w1,...  (50-digit mpmath, repr f64)."""
+    """One line per vector: kind|n|sym|coherent_gain|enbw|processing_gain_db|scalloping_loss_db|w0,...
+
+    50-digit mpmath, printed as repr(f64).
+    """
     rows = []
     for kind_expr, fn in CASES:
         for n in [16, 17, 64]:
@@ -266,9 +269,13 @@ def emit_data() -> str:
                 s1 = sum(w)
                 s2 = sum(v * v for v in w)
                 cg = float(s1 / n)
-                enbw = float(n * s2 / (s1 * s1))
+                enbw_mp = n * s2 / (s1 * s1)
+                enbw = float(enbw_mp)
+                pg = float(-10 * mp.log10(enbw_mp))
+                half_bin = abs(sum(v * mp.expjpi(-mp.mpf(i) / n) for i, v in enumerate(w)))
+                sl = float(20 * mp.log10(half_bin / abs(s1)))
                 vals = ",".join(repr(float(v)) for v in w)
-                rows.append(f"{kind_expr}|{n}|{sym_name}|{cg!r}|{enbw!r}|{vals}")
+                rows.append(f"{kind_expr}|{n}|{sym_name}|{cg!r}|{enbw!r}|{pg!r}|{sl!r}|{vals}")
     return "\n".join(rows) + "\n"
 
 

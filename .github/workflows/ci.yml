@@ -26,7 +26,7 @@ jobs:
   rt-and-numerics:
     uses: SM-Acoustics/.github/.github/workflows/sm-rust-rt-and-numerics.yml@main
     with:
-      test_feature_sets: '["--no-default-features --features q31", "--no-default-features --features q15", "", "--all-features"]'
+      test_feature_sets: '["--no-default-features --features q31", "--no-default-features --features q15", "--no-default-features --features f64", "", "--all-features"]'
       run_release_overflow_checks: true
       no_alloc_test_name: "no_alloc_rt"
 

@@ -5,6 +5,7 @@
 //! STFT COLA/NOLA verification (Smith 2011) using compensated summation from `rtcore-dsp`.
 
 use crate::error::WinError;
+use crate::math_f64::{log10_f64, sqrt_f64};
 use crate::spec::{ColaReport, WindowMetrics};
 use crate::trig::{cos_f64, sin_f64};
 use rtcore_dsp::vec::compensated::NeumaierSumF64;
@@ -99,37 +100,4 @@ pub fn check_cola(w: &[f64], hop: usize, tolerance: f64) -> Result<ColaReport, W
         satisfies_cola: max_rel_error <= tolerance,
         satisfies_nola: min_sum > 0.0,
     })
-}
-
-#[inline]
-fn sqrt_f64(x: f64) -> f64 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let bits = x.to_bits();
-    let guess_bits = ((bits >> 1) + (0x3ff0_0000_0000_0000_u64 >> 1)) & 0x7fff_ffff_ffff_ffff;
-    let mut y = f64::from_bits(guess_bits);
-    for _ in 0..6 {
-        y = 0.5 * (y + x / y);
-    }
-    y
-}
-
-#[inline]
-fn log10_f64(x: f64) -> f64 {
-    let bits = x.to_bits();
-    let e = ((bits >> 52) as i64) - 1023;
-    let m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
-    let t = (m - 1.0) / (m + 1.0);
-    let t2 = t * t;
-    let mut term = t;
-    let mut sum = t;
-    let mut k = 3.0;
-    while k <= 25.0 {
-        term *= t2;
-        sum += term / k;
-        k += 2.0;
-    }
-    let ln_x = 2.0 * sum + (e as f64) * core::f64::consts::LN_2;
-    ln_x * core::f64::consts::LOG10_E
 }
