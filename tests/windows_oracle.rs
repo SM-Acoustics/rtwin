@@ -4,13 +4,15 @@
 //! Independent 50-digit `mpmath` oracle (`scripts/windows_oracle.py`, data in
 //! `tests/data/windows_oracle.txt`): all families, `Symmetric` and `Periodic`.
 
-#![cfg(all(feature = "f32", feature = "f64"))]
+#![cfg(feature = "f64")]
 
 extern crate std;
 
+#[cfg(feature = "f32")]
+use rtwin::generate_f32_with_scratch;
 use rtwin::{
-    FlatTopVariant, WindowKind, WindowSymmetry, generate_f32_with_scratch,
-    generate_f64_with_scratch, window_metrics, window_scratch_len,
+    FlatTopVariant, WindowKind, WindowSymmetry, generate_f64_with_scratch, window_metrics,
+    window_scratch_len,
 };
 
 const DATA: &str = include_str!("data/windows_oracle.txt");
@@ -76,6 +78,9 @@ fn ulp_diff_f32(a: f32, b: f32) -> u32 {
 #[test]
 fn all_windows_match_mpmath_50_digit_oracle() {
     let (mut max_f64, mut max_cg, mut max_enbw) = (0.0f64, 0.0f64, 0.0f64);
+    let (mut max_kaiser, mut max_cheb, mut max_pg_db, mut max_sl_db) =
+        (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+    #[cfg(feature = "f32")]
     let mut max_ulp = 0u32;
     let mut vectors = 0usize;
     for line in DATA.lines() {
@@ -88,6 +93,8 @@ fn all_windows_match_mpmath_50_digit_oracle() {
         };
         let ref_cg: f64 = it.next().unwrap().parse().unwrap();
         let ref_enbw: f64 = it.next().unwrap().parse().unwrap();
+        let ref_pg_db: f64 = it.next().unwrap().parse().unwrap();
+        let ref_sl_db: f64 = it.next().unwrap().parse().unwrap();
         let ref_w: Vec<f64> = it
             .next()
             .unwrap()
@@ -102,10 +109,13 @@ fn all_windows_match_mpmath_50_digit_oracle() {
         for (idx, (&got, &want)) in out.iter().zip(&ref_w).enumerate() {
             let diff = (got - want).abs();
             max_f64 = max_f64.max(diff);
+            match kind {
+                WindowKind::Kaiser { .. } => max_kaiser = max_kaiser.max(diff),
+                WindowKind::DolphChebyshev { .. } => max_cheb = max_cheb.max(diff),
+                _ => {}
+            }
             let tol_f64 = if cfg!(feature = "double64") {
                 1e-14
-            } else if matches!(kind, WindowKind::DolphChebyshev { .. }) {
-                1e-8
             } else {
                 1e-13
             };
@@ -134,29 +144,45 @@ fn all_windows_match_mpmath_50_digit_oracle() {
             (m.enbw_bins - ref_enbw).abs() < 1e-12,
             "{kind:?} n={n} {sym:?} enbw"
         );
+        // processing gain and scalloping loss exercise the crate's own log10/sqrt.
+        let (pg_err, sl_err) = (
+            (m.processing_gain_db - ref_pg_db).abs(),
+            (m.scalloping_loss_db - ref_sl_db).abs(),
+        );
+        max_pg_db = max_pg_db.max(pg_err);
+        max_sl_db = max_sl_db.max(sl_err);
+        assert!(
+            pg_err < 1e-11,
+            "{kind:?} n={n} {sym:?} PG err={pg_err:e} dB"
+        );
+        assert!(
+            sl_err < 1e-11,
+            "{kind:?} n={n} {sym:?} SL err={sl_err:e} dB"
+        );
 
-        let mut out32 = vec![0.0_f32; n];
-        generate_f32_with_scratch(kind, sym, &mut out32, &mut scratch).unwrap();
-        for (idx, (&got, &want)) in out32.iter().zip(&ref_w).enumerate() {
-            let ulp = ulp_diff_f32(got, want as f32);
-            max_ulp = max_ulp.max(ulp);
-            let ulp_ok = if cfg!(feature = "double64") {
-                ulp <= 1
-            } else if matches!(kind, WindowKind::DolphChebyshev { .. }) {
-                (got - want as f32).abs() < 1e-6
-            } else {
-                ulp <= 1
-            };
-            assert!(
-                ulp_ok,
-                "{kind:?} f32 n={n} {sym:?} idx={idx}: got={got} want={} ulp={ulp}",
-                want as f32
-            );
+        #[cfg(feature = "f32")]
+        {
+            let mut out32 = vec![0.0_f32; n];
+            generate_f32_with_scratch(kind, sym, &mut out32, &mut scratch).unwrap();
+            for (idx, (&got, &want)) in out32.iter().zip(&ref_w).enumerate() {
+                let ulp = ulp_diff_f32(got, want as f32);
+                max_ulp = max_ulp.max(ulp);
+                assert!(
+                    ulp <= 1,
+                    "{kind:?} f32 n={n} {sym:?} idx={idx}: got={got} want={} ulp={ulp}",
+                    want as f32
+                );
+            }
         }
         vectors += 1;
     }
     assert_eq!(vectors, 150);
     std::println!(
-        "max|f64 err|={max_f64:e} max|CG err|={max_cg:e} max|ENBW err|={max_enbw:e} max f32 ULP={max_ulp}"
+        "double64={} max|f64 err|={max_f64:e} (Kaiser {max_kaiser:e}, Dolph-Chebyshev {max_cheb:e}) \
+         max|CG err|={max_cg:e} max|ENBW err|={max_enbw:e} max|PG err|={max_pg_db:e} dB \
+         max|SL err|={max_sl_db:e} dB",
+        cfg!(feature = "double64")
     );
+    #[cfg(feature = "f32")]
+    std::println!("max f32 ULP={max_ulp}");
 }
