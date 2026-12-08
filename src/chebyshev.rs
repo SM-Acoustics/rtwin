@@ -5,6 +5,8 @@
 //! following Dolph (1946) and Lynch (1997).
 
 use crate::error::WinError;
+#[cfg(not(feature = "double64"))]
+use crate::math_f64::{exp_f64, ln_f64, sqrt_f64};
 use crate::spec::WindowSymmetry;
 #[cfg(not(feature = "double64"))]
 use crate::trig::cos_f64;
@@ -348,59 +350,4 @@ fn generate_chebyshev_mapped_scalar<F: FnMut(usize, f64)>(
         emit(idx, eval_at(idx) * inv_peak);
     }
     Ok(())
-}
-
-#[cfg(not(feature = "double64"))]
-#[inline]
-fn sqrt_f64(x: f64) -> f64 {
-    if x <= 0.0 {
-        return 0.0;
-    }
-    let bits = x.to_bits();
-    let guess_bits = ((bits >> 1) + (0x3ff0_0000_0000_0000_u64 >> 1)) & 0x7fff_ffff_ffff_ffff;
-    let mut y = f64::from_bits(guess_bits);
-    for _ in 0..6 {
-        y = 0.5 * (y + x / y);
-    }
-    y
-}
-
-#[cfg(not(feature = "double64"))]
-#[inline]
-fn ln_f64(x: f64) -> f64 {
-    let bits = x.to_bits();
-    let e = ((bits >> 52) as i64) - 1023;
-    let m = f64::from_bits((bits & 0x000f_ffff_ffff_ffff) | 0x3ff0_0000_0000_0000);
-    let t = (m - 1.0) / (m + 1.0);
-    let t2 = t * t;
-    let mut term = t;
-    let mut sum = t;
-    let mut k = 3.0;
-    while k <= 25.0 {
-        term *= t2;
-        sum += term / k;
-        k += 2.0;
-    }
-    2.0 * sum + (e as f64) * core::f64::consts::LN_2
-}
-
-#[cfg(not(feature = "double64"))]
-#[inline]
-fn exp_f64(x: f64) -> f64 {
-    let k = if x >= 0.0 {
-        (x * core::f64::consts::LOG2_E + 0.5) as i64
-    } else {
-        (x * core::f64::consts::LOG2_E - 0.5) as i64
-    };
-    let r = x - (k as f64) * core::f64::consts::LN_2;
-    let mut sum = 1.0;
-    let mut term = 1.0;
-    let mut i = 1.0;
-    while i <= 20.0 {
-        term *= r / i;
-        sum += term;
-        i += 1.0;
-    }
-    let scale_bits = ((k + 1023) as u64) << 52;
-    sum * f64::from_bits(scale_bits)
 }

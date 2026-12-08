@@ -12,16 +12,21 @@
 pub mod apply;
 #[cfg(feature = "f64")]
 pub mod chebyshev;
+#[cfg(any(feature = "f32", feature = "f64"))]
 pub mod cosine_sum;
 pub mod error;
 pub mod generate;
 #[cfg(feature = "f64")]
 pub mod kaiser;
 #[cfg(feature = "f64")]
+mod math_f64;
+#[cfg(feature = "f64")]
 pub mod metrics;
+#[cfg(any(feature = "f32", feature = "f64"))]
 pub mod parametric;
 pub mod quantize;
 pub mod spec;
+#[cfg(any(feature = "f32", feature = "f64"))]
 mod trig;
 
 #[cfg(feature = "q15")]
