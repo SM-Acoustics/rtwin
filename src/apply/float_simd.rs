@@ -2,15 +2,14 @@
 // SPDX-License-Identifier: MPL-2.0
 
 //! Floating-point (`f32`/`f64`) window multiplication (in-place and out-of-place, scalar
-//! reference and `fearless_simd` dispatch via `rtcore_dsp::Backend`).
+//! reference and SIMD kernels written once against the vendor-neutral `rtcore_dsp::simd` port,
+//! dispatched through `rtcore_dsp::Backend`).
 
 use crate::error::WinError;
 #[cfg(feature = "simd")]
-use fearless_simd::{Simd, dispatch, prelude::*};
-#[cfg(feature = "simd")]
-use fearless_simd_macros::simd;
-#[cfg(feature = "simd")]
 use rtcore_dsp::Backend;
+#[cfg(feature = "simd")]
+use rtcore_dsp::simd::{FloatVec, Isa, Kernel};
 
 /// Multiplies `signal` in-place by `window` (`f32`, 4-way unrolled scalar reference).
 #[cfg(feature = "f32")]
@@ -114,87 +113,116 @@ pub fn apply_window_f64(input: &[f64], window: &[f64], output: &mut [f64]) -> Re
     Ok(())
 }
 
-#[cfg(all(feature = "f32", feature = "simd"))]
-#[simd]
-fn apply_f32_in_place_simd_impl<S: Simd>(simd: S, signal: &mut [f32], window: &[f32]) {
-    let lanes = S::f32s::LEN;
-    let mut s_chunks = signal.chunks_exact_mut(lanes);
-    let mut w_chunks = window.chunks_exact(lanes);
-    for (s, w) in (&mut s_chunks).zip(&mut w_chunks) {
-        let sv = S::f32s::from_slice(simd, s);
-        let wv = S::f32s::from_slice(simd, w);
-        (sv * wv).store_slice(s);
-    }
-    for (s, &w) in s_chunks
-        .into_remainder()
-        .iter_mut()
-        .zip(w_chunks.remainder().iter())
+/// In-place `signal *= window` over native-width vectors of the port; the short tail is scalar.
+/// Lengths are validated by the public entry points, so both slices run out together.
+#[cfg(feature = "simd")]
+#[inline(always)]
+fn apply_window_vec_in_place<I: Isa, V: FloatVec<I>>(
+    isa: I,
+    mut signal: &mut [V::Elem],
+    mut window: &[V::Elem],
+) {
+    while let (Some((s, _)), Some((w, w_rest))) =
+        (V::split_load(isa, signal), V::split_load(isa, window))
     {
+        match (s * w).split_store(signal) {
+            Ok(s_rest) => (signal, window) = (s_rest, w_rest),
+            Err(back) => {
+                signal = back;
+                break;
+            }
+        }
+    }
+    for (s, &w) in signal.iter_mut().zip(window) {
         *s *= w;
     }
 }
 
+/// Out-of-place `output = input * window` over native-width vectors of the port; the short tail
+/// is scalar.
+#[cfg(feature = "simd")]
+#[inline(always)]
+fn apply_window_vec<I: Isa, V: FloatVec<I>>(
+    isa: I,
+    mut input: &[V::Elem],
+    mut window: &[V::Elem],
+    mut output: &mut [V::Elem],
+) {
+    while let (Some((x, i_rest)), Some((w, w_rest))) =
+        (V::split_load(isa, input), V::split_load(isa, window))
+    {
+        match (x * w).split_store(output) {
+            Ok(o_rest) => (input, window, output) = (i_rest, w_rest, o_rest),
+            Err(back) => {
+                output = back;
+                break;
+            }
+        }
+    }
+    for ((&x, &w), o) in input.iter().zip(window).zip(output.iter_mut()) {
+        *o = x * w;
+    }
+}
+
 #[cfg(all(feature = "f32", feature = "simd"))]
-#[simd]
-fn apply_f32_simd_impl<S: Simd>(simd: S, input: &[f32], window: &[f32], output: &mut [f32]) {
-    let lanes = S::f32s::LEN;
-    let i_chunks = input.chunks_exact(lanes);
-    let w_chunks = window.chunks_exact(lanes);
-    let mut o_chunks = output.chunks_exact_mut(lanes);
-    for ((inp, win), out) in i_chunks.clone().zip(w_chunks.clone()).zip(&mut o_chunks) {
-        let iv = S::f32s::from_slice(simd, inp);
-        let wv = S::f32s::from_slice(simd, win);
-        (iv * wv).store_slice(out);
+struct ApplyWindowF32InPlace<'a> {
+    signal: &'a mut [f32],
+    window: &'a [f32],
+}
+
+#[cfg(all(feature = "f32", feature = "simd"))]
+impl Kernel for ApplyWindowF32InPlace<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, isa: I) {
+        apply_window_vec_in_place::<I, I::F32>(isa, self.signal, self.window);
     }
-    for ((&inp, &win), out) in i_chunks
-        .remainder()
-        .iter()
-        .zip(w_chunks.remainder().iter())
-        .zip(o_chunks.into_remainder().iter_mut())
-    {
-        *out = inp * win;
+}
+
+#[cfg(all(feature = "f32", feature = "simd"))]
+struct ApplyWindowF32<'a> {
+    input: &'a [f32],
+    window: &'a [f32],
+    output: &'a mut [f32],
+}
+
+#[cfg(all(feature = "f32", feature = "simd"))]
+impl Kernel for ApplyWindowF32<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, isa: I) {
+        apply_window_vec::<I, I::F32>(isa, self.input, self.window, self.output);
     }
 }
 
 #[cfg(all(feature = "f64", feature = "simd"))]
-#[simd]
-fn apply_f64_in_place_simd_impl<S: Simd>(simd: S, signal: &mut [f64], window: &[f64]) {
-    let lanes = S::f64s::LEN;
-    let mut s_chunks = signal.chunks_exact_mut(lanes);
-    let mut w_chunks = window.chunks_exact(lanes);
-    for (s, w) in (&mut s_chunks).zip(&mut w_chunks) {
-        let sv = S::f64s::from_slice(simd, s);
-        let wv = S::f64s::from_slice(simd, w);
-        (sv * wv).store_slice(s);
-    }
-    for (s, &w) in s_chunks
-        .into_remainder()
-        .iter_mut()
-        .zip(w_chunks.remainder().iter())
-    {
-        *s *= w;
+struct ApplyWindowF64InPlace<'a> {
+    signal: &'a mut [f64],
+    window: &'a [f64],
+}
+
+#[cfg(all(feature = "f64", feature = "simd"))]
+impl Kernel for ApplyWindowF64InPlace<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, isa: I) {
+        apply_window_vec_in_place::<I, I::F64>(isa, self.signal, self.window);
     }
 }
 
 #[cfg(all(feature = "f64", feature = "simd"))]
-#[simd]
-fn apply_f64_simd_impl<S: Simd>(simd: S, input: &[f64], window: &[f64], output: &mut [f64]) {
-    let lanes = S::f64s::LEN;
-    let i_chunks = input.chunks_exact(lanes);
-    let w_chunks = window.chunks_exact(lanes);
-    let mut o_chunks = output.chunks_exact_mut(lanes);
-    for ((inp, win), out) in i_chunks.clone().zip(w_chunks.clone()).zip(&mut o_chunks) {
-        let iv = S::f64s::from_slice(simd, inp);
-        let wv = S::f64s::from_slice(simd, win);
-        (iv * wv).store_slice(out);
-    }
-    for ((&inp, &win), out) in i_chunks
-        .remainder()
-        .iter()
-        .zip(w_chunks.remainder().iter())
-        .zip(o_chunks.into_remainder().iter_mut())
-    {
-        *out = inp * win;
+struct ApplyWindowF64<'a> {
+    input: &'a [f64],
+    window: &'a [f64],
+    output: &'a mut [f64],
+}
+
+#[cfg(all(feature = "f64", feature = "simd"))]
+impl Kernel for ApplyWindowF64<'_> {
+    type Output = ();
+    #[inline(always)]
+    fn run<I: Isa>(self, isa: I) {
+        apply_window_vec::<I, I::F64>(isa, self.input, self.window, self.output);
     }
 }
 
@@ -214,7 +242,7 @@ pub fn apply_window_f32_in_place_with(
     if backend.is_scalar() {
         return apply_window_f32_in_place(signal, window);
     }
-    dispatch!(backend.level(), simd => apply_f32_in_place_simd_impl(simd, signal, window));
+    backend.dispatch(ApplyWindowF32InPlace { signal, window });
     Ok(())
 }
 
@@ -235,7 +263,11 @@ pub fn apply_window_f32_with(
     if backend.is_scalar() {
         return apply_window_f32(input, window, output);
     }
-    dispatch!(backend.level(), simd => apply_f32_simd_impl(simd, input, window, output));
+    backend.dispatch(ApplyWindowF32 {
+        input,
+        window,
+        output,
+    });
     Ok(())
 }
 
@@ -255,7 +287,7 @@ pub fn apply_window_f64_in_place_with(
     if backend.is_scalar() {
         return apply_window_f64_in_place(signal, window);
     }
-    dispatch!(backend.level(), simd => apply_f64_in_place_simd_impl(simd, signal, window));
+    backend.dispatch(ApplyWindowF64InPlace { signal, window });
     Ok(())
 }
 
@@ -276,6 +308,10 @@ pub fn apply_window_f64_with(
     if backend.is_scalar() {
         return apply_window_f64(input, window, output);
     }
-    dispatch!(backend.level(), simd => apply_f64_simd_impl(simd, input, window, output));
+    backend.dispatch(ApplyWindowF64 {
+        input,
+        window,
+        output,
+    });
     Ok(())
 }
