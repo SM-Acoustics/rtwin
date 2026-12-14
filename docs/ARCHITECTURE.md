@@ -50,7 +50,7 @@ src/
 ├── generate.rs      one entry point per precision (f64, f32, Double64, Q1.31, Q1.15), symmetric mirroring
 ├── metrics.rs       window_metrics (CG, ENBW, PG, SL) and check_cola (COLA/NOLA), Neumaier sums
 ├── quantize.rs      f64 → f32 / Q1.31 / Q1.15 window conversion
-└── apply/           float_simd.rs (f32/f64, scalar and fearless_simd)  fixed.rs (Q1.31/Q1.15, i64 RNE)
+└── apply/           float_simd.rs (f32/f64, scalar and rtcore-dsp SIMD port)  fixed.rs (Q1.31/Q1.15, i64 RNE)
 ```
 
 ## 4. Features by layer
@@ -61,7 +61,7 @@ src/
 | `f32` *(default)* | `f32` synthesis and application | 2, 3 |
 | `double64` (implies `f64`) | `Double64` synthesis through `rtcore-dsp/double64` | 2, 3 |
 | `q31`, `q15` | FPU-free fixed-point application; quantized synthesis when `f64` is also on | 3 |
-| `simd` | `fearless_simd` window application (`apply_window_*_with`) | 3 |
+| `simd` | SIMD window application through the rtcore-dsp port (`apply_window_*_with`) | 3 |
 | `std` | runtime CPU probe (`Backend::auto()`), never pulling floats into `q31`/`q15` | 3 |
 
 ## 5. Verification hooks

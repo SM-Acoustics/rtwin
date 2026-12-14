@@ -36,49 +36,83 @@ fn simd_window_application_matches_scalar_and_errors() {
         generate_f32, generate_f64,
     };
 
-    let backend = Backend::auto();
-    for n in [1usize, 3, 4, 7, 8, 17, 63, 129, 257] {
-        let mut w32 = vec![0.0_f32; n];
-        generate_f32(
-            WindowKind::BlackmanHarris4,
-            WindowSymmetry::Symmetric,
-            &mut w32,
-        )
-        .unwrap();
-        let inp32: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.13).sin()).collect();
-        let mut out_scalar = vec![0.0_f32; n];
-        let mut out_simd = vec![0.0_f32; n];
-        apply_window_f32(&inp32, &w32, &mut out_scalar).unwrap();
-        apply_window_f32_with(backend, &inp32, &w32, &mut out_simd).unwrap();
-        assert_eq!(out_scalar, out_simd);
+    let bits32 = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+    let bits64 = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
 
-        let mut ip_scalar = inp32.clone();
-        let mut ip_simd = inp32.clone();
-        apply_window_f32_in_place(&mut ip_scalar, &w32).unwrap();
-        apply_window_f32_in_place_with(backend, &mut ip_simd, &w32).unwrap();
-        assert_eq!(ip_scalar, ip_simd);
+    // Every instruction set the host can run, plus the portable fallback, so each vector width
+    // (and each scalar tail length) is checked bit for bit against the scalar reference.
+    let mut backends = vec![Backend::baseline(), Backend::auto()];
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    backends.extend(
+        [
+            Backend::try_sse2(),
+            Backend::try_sse4_2(),
+            Backend::try_avx2(),
+            Backend::try_avx512(),
+        ]
+        .into_iter()
+        .flatten(),
+    );
+    for backend in backends {
+        for n in [1usize, 3, 4, 7, 8, 15, 16, 17, 31, 32, 33, 63, 129, 257] {
+            let mut w32 = vec![0.0_f32; n];
+            generate_f32(
+                WindowKind::BlackmanHarris4,
+                WindowSymmetry::Symmetric,
+                &mut w32,
+            )
+            .unwrap();
+            let inp32: Vec<f32> = (0..n).map(|i| ((i as f32) * 0.13).sin()).collect();
+            let mut out_scalar = vec![0.0_f32; n];
+            let mut out_simd = vec![0.0_f32; n];
+            apply_window_f32(&inp32, &w32, &mut out_scalar).unwrap();
+            apply_window_f32_with(backend, &inp32, &w32, &mut out_simd).unwrap();
+            assert_eq!(
+                bits32(&out_scalar),
+                bits32(&out_simd),
+                "{} n={n}",
+                backend.name()
+            );
 
-        let mut w64 = vec![0.0_f64; n];
-        generate_f64(
-            WindowKind::Kaiser { beta: 14.0 },
-            WindowSymmetry::Periodic,
-            &mut w64,
-        )
-        .unwrap();
-        let inp64: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.13).cos()).collect();
-        let mut o64_sc = vec![0.0_f64; n];
-        let mut o64_sm = vec![0.0_f64; n];
-        apply_window_f64(&inp64, &w64, &mut o64_sc).unwrap();
-        apply_window_f64_with(backend, &inp64, &w64, &mut o64_sm).unwrap();
-        assert_eq!(o64_sc, o64_sm);
+            let mut ip_scalar = inp32.clone();
+            let mut ip_simd = inp32.clone();
+            apply_window_f32_in_place(&mut ip_scalar, &w32).unwrap();
+            apply_window_f32_in_place_with(backend, &mut ip_simd, &w32).unwrap();
+            assert_eq!(
+                bits32(&ip_scalar),
+                bits32(&ip_simd),
+                "{} n={n}",
+                backend.name()
+            );
 
-        let mut ip64_sc = inp64.clone();
-        let mut ip64_sm = inp64.clone();
-        apply_window_f64_in_place(&mut ip64_sc, &w64).unwrap();
-        apply_window_f64_in_place_with(backend, &mut ip64_sm, &w64).unwrap();
-        assert_eq!(ip64_sc, ip64_sm);
+            let mut w64 = vec![0.0_f64; n];
+            generate_f64(
+                WindowKind::Kaiser { beta: 14.0 },
+                WindowSymmetry::Periodic,
+                &mut w64,
+            )
+            .unwrap();
+            let inp64: Vec<f64> = (0..n).map(|i| ((i as f64) * 0.13).cos()).collect();
+            let mut o64_sc = vec![0.0_f64; n];
+            let mut o64_sm = vec![0.0_f64; n];
+            apply_window_f64(&inp64, &w64, &mut o64_sc).unwrap();
+            apply_window_f64_with(backend, &inp64, &w64, &mut o64_sm).unwrap();
+            assert_eq!(bits64(&o64_sc), bits64(&o64_sm), "{} n={n}", backend.name());
+
+            let mut ip64_sc = inp64.clone();
+            let mut ip64_sm = inp64.clone();
+            apply_window_f64_in_place(&mut ip64_sc, &w64).unwrap();
+            apply_window_f64_in_place_with(backend, &mut ip64_sm, &w64).unwrap();
+            assert_eq!(
+                bits64(&ip64_sc),
+                bits64(&ip64_sm),
+                "{} n={n}",
+                backend.name()
+            );
+        }
     }
 
+    let backend = Backend::auto();
     assert_eq!(
         apply_window_f32(&[], &[], &mut []),
         Err(WinError::EmptyBuffer)
